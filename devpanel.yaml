@@ -1,0 +1,22 @@
+version: "1.0"
+services:
+  - name: dbtest-app
+    type: web
+    image: node:22-alpine
+    buildCommand: npm install
+    startCommand: npm start
+    port: 8080
+    env:
+      PORT: "8080"
+      DATABASE_URL: "${databases.dbtest-postgres.connectionString}"
+      DB_HOST: "${databases.dbtest-postgres.host}"
+      DB_PORT: "${databases.dbtest-postgres.port}"
+      DB_USER: "${databases.dbtest-postgres.user}"
+      DB_PASSWORD: "${databases.dbtest-postgres.password}"
+      DB_NAME: "${databases.dbtest-postgres.database}"
+
+databases:
+  - name: dbtest-postgres
+    engine: postgres
+    databaseName: testdb
+    version: "16"

@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>kloudsPanel Database Test & Verification Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #090d16;
+      --card-bg: #111827;
+      --card-border: #1f293d;
+      --card-hover: #1e293b;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --purple: #8b5cf6;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--card-border);
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      font-weight: 700;
+      font-size: 1.15rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-badge {
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      color: #fff;
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .conn-status {
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      background: #0f172a;
+      border: 1px solid var(--card-border);
+      padding: 0.4rem 0.85rem;
+      border-radius: 9999px;
+      font-size: 0.825rem;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warning);
+      box-shadow: 0 0 10px var(--warning);
+    }
+    .status-dot.online {
+      background: var(--success);
+      box-shadow: 0 0 10px var(--success);
+    }
+    .status-dot.offline {
+      background: var(--danger);
+      box-shadow: 0 0 10px var(--danger);
+    }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 1.75rem 2rem;
+      width: 100%;
+      flex: 1;
+    }
+
+    /* Nav Tabs */
+    .tabs-bar {
+      display: flex;
+      gap: 0.5rem;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 1.5rem;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.9rem;
+      font-weight: 500;
+      padding: 0.65rem 1.15rem;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: all 0.15s ease;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+      font-weight: 600;
+    }
+
+    /* Action bar */
+    .action-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.25rem;
+    }
+
+    .btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 0.5rem 1rem;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      transition: background 0.15s ease;
+    }
+
+    .btn:hover { background: var(--primary-hover); }
+    .btn-secondary {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid var(--card-border);
+    }
+    .btn-secondary:hover { background: #334155; }
+    .btn-success { background: #059669; }
+    .btn-success:hover { background: #047857; }
+
+    /* Cards Grid */
+    .schema-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+      gap: 1.25rem;
+    }
+
+    .table-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .table-header {
+      padding: 0.85rem 1.15rem;
+      background: #172033;
+      border-bottom: 1px solid var(--card-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .table-title {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: #60a5fa;
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .cols-list {
+      padding: 0.5rem 0;
+      list-style: none;
+    }
+
+    .col-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.4rem 1.15rem;
+      font-size: 0.8rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    }
+
+    .col-name {
+      font-family: var(--font-mono);
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .tag {
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      text-transform: uppercase;
+    }
+    .tag-pk { background: #fef08a; color: #854d0e; }
+    .tag-fk { background: #dbeafe; color: #1e40af; }
+    .tag-ck { background: #fce7f3; color: #9d174d; }
+
+    .constraints-section {
+      padding: 0.75rem 1.15rem;
+      background: #0f172a;
+      border-top: 1px solid var(--card-border);
+      font-size: 0.75rem;
+    }
+
+    .constraint-item {
+      font-family: var(--font-mono);
+      color: #cbd5e1;
+      margin-bottom: 0.25rem;
+      word-break: break-all;
+    }
+
+    /* Data table */
+    .data-table-container {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      text-align: left;
+    }
+
+    th {
+      background: #172033;
+      padding: 0.75rem 1rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--card-border);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+    }
+
+    td {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--card-border);
+      font-family: var(--font-mono);
+      color: #e2e8f0;
+    }
+
+    tr:hover td {
+      background: var(--card-hover);
+    }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal-overlay.open { display: flex; }
+
+    .modal-content {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      width: 90%;
+      max-width: 700px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-header {
+      padding: 1rem 1.5rem;
+      background: #172033;
+      border-bottom: 1px solid var(--card-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-body {
+      padding: 1.5rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .form-group {
+      margin-bottom: 1.25rem;
+    }
+
+    label {
+      display: block;
+      font-size: 0.825rem;
+      font-weight: 600;
+      margin-bottom: 0.4rem;
+      color: var(--text-muted);
+    }
+
+    input, select, textarea {
+      width: 100%;
+      background: #0f172a;
+      border: 1px solid var(--card-border);
+      color: var(--text);
+      padding: 0.55rem 0.75rem;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 0.875rem;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    .col-builder-row {
+      display: grid;
+      grid-template-columns: 2fr 2fr 1fr 1fr auto;
+      gap: 0.5rem;
+      align-items: center;
+      margin-bottom: 0.5rem;
+      background: #0f172a;
+      padding: 0.5rem;
+      border-radius: 6px;
+      border: 1px solid var(--card-border);
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <span>kloudsPanel</span>
+      <span class="brand-badge">DB Test Suite</span>
+    </div>
+
+    <div class="conn-status">
+      <div id="statusDot" class="status-dot"></div>
+      <span id="connText">Checking connection...</span>
+      <span id="dbDetails" style="font-family: var(--font-mono); color: #60a5fa;"></span>
+      <button class="btn btn-secondary" style="padding: 0.2rem 0.6rem; font-size: 0.75rem;" onclick="checkStatus()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="tabs-bar">
+      <button class="tab-btn active" onclick="switchTab('schema')">Schema & ER Tables</button>
+      <button class="tab-btn" onclick="switchTab('data')">Data Explorer</button>
+      <button class="tab-btn" onclick="switchTab('sql')">SQL Query Studio</button>
+    </div>
+
+    <!-- 1. Schema Tab -->
+    <div id="tab-schema">
+      <div class="action-bar">
+        <div>
+          <h2 style="font-size: 1.25rem; font-weight: 700;">Live Database Schema</h2>
+          <p style="font-size: 0.825rem; color: var(--text-muted);">Auto-created tables with Foreign Keys (FK) and Check Constraints (CK)</p>
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="btn btn-secondary" onclick="loadSchema()">Reload Schema</button>
+          <button class="btn" onclick="openCreateTableModal()">+ Create New Table</button>
+        </div>
+      </div>
+
+      <div id="schemaGrid" class="schema-grid">
+        <div style="color: var(--text-muted); grid-column: 1/-1;">Loading schema...</div>
+      </div>
+    </div>
+
+    <!-- 2. Data Explorer Tab -->
+    <div id="tab-data" style="display: none;">
+      <div class="action-bar">
+        <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <label style="margin: 0; font-size: 0.9rem;">Select Table:</label>
+          <select id="tableSelector" style="width: 220px;" onchange="loadTableData()"></select>
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="btn btn-secondary" onclick="loadTableData()">Refresh Data</button>
+          <button class="btn btn-success" onclick="openInsertRowModal()">+ Insert Row</button>
+        </div>
+      </div>
+
+      <div class="data-table-container">
+        <table id="dataTable">
+          <thead id="dataThead"></thead>
+          <tbody id="dataTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3. SQL Studio Tab -->
+    <div id="tab-sql" style="display: none;">
+      <div class="action-bar">
+        <h2 style="font-size: 1.25rem; font-weight: 700;">SQL Studio</h2>
+        <button class="btn" onclick="executeSQL()">Execute Query</button>
+      </div>
+
+      <div style="display: flex; gap: 0.5rem; margin-bottom: 0.75rem; flex-wrap: wrap;">
+        <button class="btn btn-secondary" style="font-size: 0.75rem;" onclick="setQuery('SELECT * FROM departments;')">Sample: Departments</button>
+        <button class="btn btn-secondary" style="font-size: 0.75rem;" onclick="setQuery('SELECT e.first_name, e.last_name, d.name as dept, e.salary, e.rating FROM employees e JOIN departments d ON e.department_id = d.id;')">Sample: Joined Employees</button>
+        <button class="btn btn-secondary" style="font-size: 0.75rem;" onclick="setQuery('SELECT p.title, e.first_name || \' \' || e.last_name as lead_name, pa.role, pa.allocated_hours_per_week FROM project_assignments pa JOIN projects p ON pa.project_id = p.id JOIN employees e ON pa.employee_id = e.id;')">Sample: Project Assignments</button>
+      </div>
+
+      <textarea id="sqlInput" style="font-family: var(--font-mono); height: 120px; margin-bottom: 1rem;" placeholder="SELECT * FROM departments;"></textarea>
+
+      <div id="queryResultMsg" style="margin-bottom: 0.5rem; font-size: 0.825rem; font-family: var(--font-mono);"></div>
+
+      <div class="data-table-container">
+        <table id="sqlResultTable">
+          <thead id="sqlResultThead"></thead>
+          <tbody id="sqlResultTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Table Modal -->
+  <div id="createTableModal" class="modal-overlay">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Create New Database Table</h3>
+        <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem;" onclick="closeModal('createTableModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Table Name</label>
+          <input type="text" id="newTableName" placeholder="e.g. inventory_items">
+        </div>
+
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+            <label style="margin: 0;">Columns Definition</label>
+            <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onclick="addColumnRow()">+ Add Column</button>
+          </div>
+          <div id="columnsBuilderList"></div>
+        </div>
+      </div>
+      <div style="padding: 1rem 1.5rem; background: #172033; border-top: 1px solid var(--card-border); display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" onclick="closeModal('createTableModal')">Cancel</button>
+        <button class="btn" onclick="submitCreateTable()">Create Table</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Insert Row Modal -->
+  <div id="insertRowModal" class="modal-overlay">
+    <div class="modal-content" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3 id="insertRowTitle">Insert Row</h3>
+        <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem;" onclick="closeModal('insertRowModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="insertFormFields"></div>
+      </div>
+      <div style="padding: 1rem 1.5rem; background: #172033; border-top: 1px solid var(--card-border); display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" onclick="closeModal('insertRowModal')">Cancel</button>
+        <button class="btn btn-success" onclick="submitInsertRow()">Insert Row</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentSchema = { tables: [] };
+    let currentTable = '';
+
+    async function checkStatus() {
+      const dot = document.getElementById('statusDot');
+      const text = document.getElementById('connText');
+      const details = document.getElementById('dbDetails');
+
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        if (data.connected) {
+          dot.className = 'status-dot online';
+          text.textContent = 'PostgreSQL Connected';
+          details.textContent = `${data.database} (${data.tableCount} tables, ${data.latencyMs}ms)`;
+        } else {
+          dot.className = 'status-dot offline';
+          text.textContent = 'Disconnected';
+          details.textContent = data.error || '';
+        }
+      } catch (err) {
+        dot.className = 'status-dot offline';
+        text.textContent = 'Offline / Connecting';
+        details.textContent = err.message;
+      }
+    }
+
+    async function loadSchema() {
+      const grid = document.getElementById('schemaGrid');
+      const selector = document.getElementById('tableSelector');
+      try {
+        const res = await fetch('/api/schema');
+        currentSchema = await res.json();
+
+        if (!currentSchema.tables || currentSchema.tables.length === 0) {
+          grid.innerHTML = '<div style="color: var(--text-muted); grid-column: 1/-1;">No tables found. Create one using the button above!</div>';
+          return;
+        }
+
+        grid.innerHTML = '';
+        selector.innerHTML = '';
+
+        for (const tbl of currentSchema.tables) {
+          // Add to selector
+          const opt = document.createElement('option');
+          opt.value = tbl.name;
+          opt.textContent = `${tbl.name} (${tbl.columns.length} cols)`;
+          selector.appendChild(opt);
+
+          // Render card
+          const card = document.createElement('div');
+          card.className = 'table-card';
+
+          let colsHTML = '';
+          for (const col of tbl.columns) {
+            const isFk = tbl.foreignKeys.find(f => f.fromColumn === col.name);
+            colsHTML += `
+              <li class="col-row">
+                <span class="col-name">
+                  ${col.isPrimary ? '<span class="tag tag-pk">PK</span>' : ''}
+                  ${isFk ? '<span class="tag tag-fk">FK</span>' : ''}
+                  ${col.name}
+                </span>
+                <span style="font-family: var(--font-mono); color: var(--text-muted); font-size: 0.75rem;">
+                  ${col.type}${col.nullable ? '' : ' NOT NULL'}
+                </span>
+              </li>
+            `;
+          }
+
+          let constraintsHTML = '';
+          if (tbl.foreignKeys.length > 0 || tbl.checkConstraints.length > 0) {
+            constraintsHTML += '<div class="constraints-section">';
+            for (const fk of tbl.foreignKeys) {
+              constraintsHTML += `<div class="constraint-item"><span class="tag tag-fk">FK</span> ${fk.fromColumn} ➔ ${fk.toTable}.${fk.toColumn}</div>`;
+            }
+            for (const ck of tbl.checkConstraints) {
+              constraintsHTML += `<div class="constraint-item"><span class="tag tag-ck">CK</span> ${ck.clause}</div>`;
+            }
+            constraintsHTML += '</div>';
+          }
+
+          card.innerHTML = `
+            <div class="table-header">
+              <span class="table-title">🗄️ ${tbl.name}</span>
+              <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onclick="viewTableData('${tbl.name}')">Explore</button>
+            </div>
+            <ul class="cols-list">${colsHTML}</ul>
+            ${constraintsHTML}
+          `;
+          grid.appendChild(card);
+        }
+
+        if (!currentTable && currentSchema.tables.length > 0) {
+          currentTable = currentSchema.tables[0].name;
+        }
+      } catch (err) {
+        grid.innerHTML = `<div style="color: var(--danger); grid-column: 1/-1;">Error loading schema: ${err.message}</div>`;
+      }
+    }
+
+    async function loadTableData() {
+      const table = document.getElementById('tableSelector').value;
+      if (!table) return;
+      currentTable = table;
+
+      const thead = document.getElementById('dataThead');
+      const tbody = document.getElementById('dataTbody');
+      thead.innerHTML = '<tr><th>Loading...</th></tr>';
+      tbody.innerHTML = '';
+
+      try {
+        const res = await fetch(`/api/tables/${table}/rows`);
+        const data = await res.json();
+
+        if (!data.rows || data.rows.length === 0) {
+          thead.innerHTML = '<tr><th>Empty Table</th></tr>';
+          tbody.innerHTML = '<tr><td style="color: var(--text-muted);">No rows in this table. Click "+ Insert Row" to add entries.</td></tr>';
+          return;
+        }
+
+        const cols = Object.keys(data.rows[0]);
+        thead.innerHTML = `<tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>`;
+        tbody.innerHTML = data.rows.map(row => `
+          <tr>${cols.map(c => `<td>${row[c] !== null ? row[c] : '<i style="color:#64748b">null</i>'}</td>`).join('')}</tr>
+        `).join('');
+      } catch (err) {
+        thead.innerHTML = '<tr><th>Error</th></tr>';
+        tbody.innerHTML = `<tr><td style="color: var(--danger);">${err.message}</td></tr>`;
+      }
+    }
+
+    function viewTableData(tableName) {
+      document.getElementById('tableSelector').value = tableName;
+      switchTab('data');
+      loadTableData();
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-schema').style.display = tab === 'schema' ? 'block' : 'none';
+      document.getElementById('tab-data').style.display = tab === 'data' ? 'block' : 'none';
+      document.getElementById('tab-sql').style.display = tab === 'sql' ? 'block' : 'none';
+
+      event.target.classList.add('active');
+      if (tab === 'data') loadTableData();
+    }
+
+    function setQuery(sql) {
+      document.getElementById('sqlInput').value = sql;
+      executeSQL();
+    }
+
+    async function executeSQL() {
+      const sql = document.getElementById('sqlInput').value.trim();
+      if (!sql) return;
+
+      const msg = document.getElementById('queryResultMsg');
+      const thead = document.getElementById('sqlResultThead');
+      const tbody = document.getElementById('sqlResultTbody');
+      msg.textContent = 'Executing query...';
+      msg.style.color = 'var(--text-muted)';
+      thead.innerHTML = '';
+      tbody.innerHTML = '';
+
+      try {
+        const res = await fetch('/api/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: sql })
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          msg.textContent = `Error: ${data.error} (${data.durationMs}ms)`;
+          msg.style.color = 'var(--danger)';
+          return;
+        }
+
+        msg.textContent = `✓ ${data.command || 'Query'} executed in ${data.durationMs}ms (${data.rowCount || (data.rows ? data.rows.length : 0)} rows)`;
+        msg.style.color = 'var(--success)';
+
+        if (data.rows && data.rows.length > 0) {
+          const fields = data.fields || Object.keys(data.rows[0]);
+          thead.innerHTML = `<tr>${fields.map(f => `<th>${f}</th>`).join('')}</tr>`;
+          tbody.innerHTML = data.rows.map(r => `
+            <tr>${fields.map(f => `<td>${r[f] !== null ? r[f] : '<i style="color:#64748b">null</i>'}</td>`).join('')}</tr>
+          `).join('');
+        }
+      } catch (err) {
+        msg.textContent = `Network Error: ${err.message}`;
+        msg.style.color = 'var(--danger)';
+      }
+    }
+
+    // Modal helpers
+    function openCreateTableModal() {
+      document.getElementById('newTableName').value = '';
+      document.getElementById('columnsBuilderList').innerHTML = '';
+      addColumnRow('id', 'SERIAL', true, true);
+      addColumnRow('name', 'VARCHAR(100)', false, true);
+      document.getElementById('createTableModal').classList.add('open');
+    }
+
+    function addColumnRow(name = '', type = 'VARCHAR(100)', isPrimary = false, notNull = false) {
+      const container = document.getElementById('columnsBuilderList');
+      const div = document.createElement('div');
+      div.className = 'col-builder-row';
+      div.innerHTML = `
+        <input type="text" placeholder="Column name" value="${name}" class="col-name-input">
+        <select class="col-type-input">
+          <option value="SERIAL" ${type === 'SERIAL' ? 'selected' : ''}>SERIAL (Auto-increment)</option>
+          <option value="INTEGER" ${type === 'INTEGER' ? 'selected' : ''}>INTEGER</option>
+          <option value="VARCHAR(100)" ${type === 'VARCHAR(100)' ? 'selected' : ''}>VARCHAR(100)</option>
+          <option value="VARCHAR(255)" ${type === 'VARCHAR(255)' ? 'selected' : ''}>VARCHAR(255)</option>
+          <option value="TEXT" ${type === 'TEXT' ? 'selected' : ''}>TEXT</option>
+          <option value="NUMERIC(12,2)" ${type === 'NUMERIC(12,2)' ? 'selected' : ''}>NUMERIC(12,2)</option>
+          <option value="BOOLEAN" ${type === 'BOOLEAN' ? 'selected' : ''}>BOOLEAN</option>
+          <option value="TIMESTAMPTZ" ${type === 'TIMESTAMPTZ' ? 'selected' : ''}>TIMESTAMPTZ</option>
+        </select>
+        <label style="margin:0; font-size: 0.75rem; display:flex; align-items:center; gap:0.25rem;">
+          <input type="checkbox" class="col-pk-input" ${isPrimary ? 'checked' : ''}> PK
+        </label>
+        <label style="margin:0; font-size: 0.75rem; display:flex; align-items:center; gap:0.25rem;">
+          <input type="checkbox" class="col-nn-input" ${notNull ? 'checked' : ''}> Not Null
+        </label>
+        <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem;" onclick="this.parentElement.remove()">✕</button>
+      `;
+      container.appendChild(div);
+    }
+
+    async function submitCreateTable() {
+      const tableName = document.getElementById('newTableName').value.trim();
+      if (!tableName) return alert('Please enter a table name');
+
+      const rows = document.querySelectorAll('.col-builder-row');
+      const columns = [];
+      for (const r of rows) {
+        const name = r.querySelector('.col-name-input').value.trim();
+        const type = r.querySelector('.col-type-input').value;
+        const isPrimary = r.querySelector('.col-pk-input').checked;
+        const notNull = r.querySelector('.col-nn-input').checked;
+        if (name) {
+          columns.push({ name, type, isPrimary, notNull });
+        }
+      }
+
+      if (columns.length === 0) return alert('Add at least one column');
+
+      try {
+        const res = await fetch('/api/tables', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tableName, columns })
+        });
+        const data = await res.json();
+        if (!res.ok) return alert('Error creating table: ' + data.error);
+
+        closeModal('createTableModal');
+        await loadSchema();
+        alert(data.message);
+      } catch (err) {
+        alert('Network error: ' + err.message);
+      }
+    }
+
+    function openInsertRowModal() {
+      const table = currentSchema.tables.find(t => t.name === currentTable);
+      if (!table) return;
+
+      document.getElementById('insertRowTitle').textContent = `Insert into "${table.name}"`;
+      const form = document.getElementById('insertFormFields');
+      form.innerHTML = '';
+
+      for (const col of table.columns) {
+        if (col.isPrimary && col.type.toLowerCase().includes('serial')) continue; // skip serial PK
+        const div = document.createElement('div');
+        div.className = 'form-group';
+        div.innerHTML = `
+          <label>${col.name} <span style="color:var(--text-muted); font-size:0.75rem;">(${col.type})</span></label>
+          <input type="text" id="insert_col_${col.name}" placeholder="Value for ${col.name}">
+        `;
+        form.appendChild(div);
+      }
+
+      document.getElementById('insertRowModal').classList.add('open');
+    }
+
+    async function submitInsertRow() {
+      const table = currentSchema.tables.find(t => t.name === currentTable);
+      if (!table) return;
+
+      const rowData = {};
+      for (const col of table.columns) {
+        const el = document.getElementById(`insert_col_${col.name}`);
+        if (el && el.value.trim() !== '') {
+          rowData[col.name] = el.value.trim();
+        }
+      }
+
+      try {
+        const res = await fetch(`/api/tables/${table.name}/rows`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(rowData)
+        });
+        const data = await res.json();
+        if (!res.ok) return alert('Error inserting row: ' + data.error);
+
+        closeModal('insertRowModal');
+        loadTableData();
+      } catch (err) {
+        alert('Error: ' + err.message);
+      }
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.remove('open');
+    }
+
+    // Init
+    checkStatus();
+    loadSchema();
+    setInterval(checkStatus, 10000);
+  </script>
+</body>
+</html>

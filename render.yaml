@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: dbtest-app
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: DB_HOST
+        fromDatabase:
+          name: dbtest-postgres
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: dbtest-postgres
+          property: port
+      - key: DB_USER
+        fromDatabase:
+          name: dbtest-postgres
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: dbtest-postgres
+          property: password
+      - key: DB_NAME
+        fromDatabase:
+          name: dbtest-postgres
+          property: database
+
+databases:
+  - name: dbtest-postgres
+    databaseName: testdb
+    user: postgres
+    plan: starter
