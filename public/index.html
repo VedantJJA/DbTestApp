@@ -366,6 +366,37 @@
       border-radius: 6px;
       border: 1px solid var(--card-border);
     }
+
+    /* Logs & Debug styling */
+    .log-terminal {
+      background: #060911;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      max-height: 400px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+    .log-line {
+      display: flex;
+      gap: 0.5rem;
+      align-items: flex-start;
+      line-height: 1.4;
+    }
+    .log-time { color: #64748b; flex-shrink: 0; }
+    .log-badge {
+      background: #1e293b;
+      color: #38bdf8;
+      padding: 0.1rem 0.35rem;
+      border-radius: 3px;
+      font-size: 0.7rem;
+      flex-shrink: 0;
+    }
+    .log-msg { color: #cbd5e1; word-break: break-all; }
   </style>
 </head>
 <body>
@@ -389,6 +420,7 @@
       <button class="tab-btn active" onclick="switchTab('schema')">Schema & ER Tables</button>
       <button class="tab-btn" onclick="switchTab('data')">Data Explorer</button>
       <button class="tab-btn" onclick="switchTab('sql')">SQL Query Studio</button>
+      <button class="tab-btn" onclick="switchTab('debug')">Diagnostics & Debug</button>
     </div>
 
     <!-- 1. Schema Tab -->
@@ -452,6 +484,53 @@
           <thead id="sqlResultThead"></thead>
           <tbody id="sqlResultTbody"></tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- 4. Diagnostics & Debug Tab -->
+    <div id="tab-debug" style="display: none;">
+      <div class="action-bar">
+        <div>
+          <h2 style="font-size: 1.25rem; font-weight: 700;">Diagnostics & Environment Inspection</h2>
+          <p style="font-size: 0.825rem; color: var(--text-muted);">Real-time database connection parameters, pool telemetry, and startup logs</p>
+        </div>
+        <button class="btn btn-secondary" onclick="loadDebugInfo()">Refresh Diagnostics</button>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-bottom: 1.5rem;">
+        <!-- Environment Variables -->
+        <div class="table-card">
+          <div class="table-header">
+            <span class="table-title">⚙️ Active Environment Variables</span>
+          </div>
+          <div style="padding: 1rem; overflow-x: auto;">
+            <table id="debugEnvTable">
+              <thead><tr><th>Variable</th><th>Value</th></tr></thead>
+              <tbody id="debugEnvTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Connection Summary -->
+        <div class="table-card">
+          <div class="table-header">
+            <span class="table-title">🔌 Connection Diagnostics</span>
+          </div>
+          <div style="padding: 1.25rem; font-size: 0.875rem; display: flex; flex-direction: column; gap: 0.75rem;" id="debugConnSummary">
+            <div>Loading diagnostics...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Server Logs -->
+      <div class="table-card">
+        <div class="table-header">
+          <span class="table-title">📜 Server & Database Logs</span>
+          <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onclick="loadDebugInfo()">Clear / Refresh</button>
+        </div>
+        <div class="log-terminal" id="debugLogsTerminal">
+          <div>Fetching logs...</div>
+        </div>
       </div>
     </div>
   </div>
@@ -545,13 +624,11 @@
         selector.innerHTML = '';
 
         for (const tbl of currentSchema.tables) {
-          // Add to selector
           const opt = document.createElement('option');
           opt.value = tbl.name;
           opt.textContent = `${tbl.name} (${tbl.columns.length} cols)`;
           selector.appendChild(opt);
 
-          // Render card
           const card = document.createElement('div');
           card.className = 'table-card';
 
@@ -645,9 +722,48 @@
       document.getElementById('tab-schema').style.display = tab === 'schema' ? 'block' : 'none';
       document.getElementById('tab-data').style.display = tab === 'data' ? 'block' : 'none';
       document.getElementById('tab-sql').style.display = tab === 'sql' ? 'block' : 'none';
+      document.getElementById('tab-debug').style.display = tab === 'debug' ? 'block' : 'none';
 
       event.target.classList.add('active');
       if (tab === 'data') loadTableData();
+      if (tab === 'debug') loadDebugInfo();
+    }
+
+    async function loadDebugInfo() {
+      try {
+        const res = await fetch('/api/debug');
+        const data = await res.json();
+
+        // 1. Env table
+        const envTbody = document.getElementById('debugEnvTbody');
+        envTbody.innerHTML = Object.entries(data.env).map(([k, v]) => `
+          <tr>
+            <td style="color: #60a5fa; font-weight: 600;">${k}</td>
+            <td style="color: #cbd5e1;">${v}</td>
+          </tr>
+        `).join('');
+
+        // 2. Summary
+        const summary = document.getElementById('debugConnSummary');
+        summary.innerHTML = `
+          <div><strong>Database Connected:</strong> ${data.status.connected ? '<span style="color:var(--success)">✓ YES</span>' : '<span style="color:var(--danger)">✗ NO</span>'}</div>
+          <div><strong>Connection Attempts:</strong> ${data.status.connectionAttempts}</div>
+          <div><strong>Last Error:</strong> <span style="color:${data.status.lastError ? 'var(--danger)' : 'var(--text-muted)'}">${data.status.lastError || 'None'}</span></div>
+          <div><strong>Host / URL Configured:</strong> ${data.env.DATABASE_URL ? 'DATABASE_URL (auto-wired)' : `${data.env.PGHOST || data.env.DB_HOST || 'localhost'}:${data.env.PGPORT || data.env.DB_PORT || '5432'}`}</div>
+        `;
+
+        // 3. Logs
+        const logsTerminal = document.getElementById('debugLogsTerminal');
+        logsTerminal.innerHTML = data.logs.map(log => `
+          <div class="log-line">
+            <span class="log-time">${log.timestamp.split('T')[1].split('.')[0]}</span>
+            <span class="log-badge">${log.category}</span>
+            <span class="log-msg">${log.message} ${log.extra ? JSON.stringify(log.extra) : ''}</span>
+          </div>
+        `).join('');
+      } catch (err) {
+        console.error(err);
+      }
     }
 
     function setQuery(sql) {
@@ -777,7 +893,7 @@
       form.innerHTML = '';
 
       for (const col of table.columns) {
-        if (col.isPrimary && col.type.toLowerCase().includes('serial')) continue; // skip serial PK
+        if (col.isPrimary && col.type.toLowerCase().includes('serial')) continue;
         const div = document.createElement('div');
         div.className = 'form-group';
         div.innerHTML = `

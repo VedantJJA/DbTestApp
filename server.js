@@ -11,9 +11,52 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// --- Diagnostic Logging Buffer ---
+const debugLogs = [];
+function logDebug(category, message, extra = null) {
+  const entry = {
+    timestamp: new Date().toISOString(),
+    category,
+    message,
+    extra
+  };
+  debugLogs.unshift(entry);
+  if (debugLogs.length > 200) debugLogs.pop();
+  console.log(`[${entry.timestamp}] [${category}] ${message}`, extra ? JSON.stringify(extra) : '');
+}
+
+// --- Environment Variables Diagnostic Snapshot ---
+function getSanitizedEnv() {
+  const sensitiveKeys = ['PASSWORD', 'PASS', 'SECRET', 'KEY', 'TOKEN'];
+  const envMap = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('npm_') || k.startsWith('LESS') || k.startsWith('COLOR')) continue;
+    const isSensitive = sensitiveKeys.some(s => k.toUpperCase().includes(s));
+    if (isSensitive && v) {
+      envMap[k] = v.length > 6 ? `${v.substring(0, 3)}...${v.substring(v.length - 3)}` : '******';
+    } else {
+      envMap[k] = v;
+    }
+  }
+  return envMap;
+}
+
 // --- PostgreSQL Database Pool Setup ---
 function getDbConfig() {
-  if (process.env.DATABASE_URL) {
+  const hasUrl = !!process.env.DATABASE_URL;
+  logDebug('DB-CONFIG', 'Parsing database connection configuration', {
+    hasDatabaseUrl: hasUrl,
+    pghost: process.env.PGHOST || null,
+    pgport: process.env.PGPORT || null,
+    pguser: process.env.PGUSER || null,
+    pgdatabase: process.env.PGDATABASE || null,
+    db_host: process.env.DB_HOST || null,
+    db_port: process.env.DB_PORT || null,
+    db_user: process.env.DB_USER || null,
+    db_name: process.env.DB_NAME || null
+  });
+
+  if (hasUrl) {
     return {
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: false } : false
@@ -33,125 +76,145 @@ function getDbConfig() {
 
 const pool = new Pool(getDbConfig());
 
+pool.on('error', (err) => {
+  logDebug('POOL-ERROR', `Unexpected PostgreSQL pool error: ${err.message}`, { stack: err.stack });
+});
+
+pool.on('connect', () => {
+  logDebug('POOL-CLIENT', 'New client acquired and connected to PostgreSQL server');
+});
+
 let isDbConnected = false;
 let lastDbError = null;
+let connectionAttempts = 0;
 
-// --- Initialize Database Schema on Startup ---
+// --- Initialize Database Schema with Robust Retry Loop ---
 async function initSchema() {
-  let client;
-  try {
-    client = await pool.connect();
-    isDbConnected = true;
-    lastDbError = null;
-    console.log(`[Database] Successfully connected to PostgreSQL! Initializing schema with PKs, FKs, and CKs...`);
+  const maxRetries = 15;
+  let delayMs = 1000;
 
-    // 1. Create departments table with Check Constraint (CK)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS departments (
-        id SERIAL PRIMARY KEY,
-        name VARCHAR(100) NOT NULL UNIQUE,
-        budget NUMERIC(12,2) NOT NULL DEFAULT 10000.00 CHECK (budget >= 0),
-        status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'planning')),
-        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    connectionAttempts++;
+    logDebug('DB-INIT', `Attempting database connection and schema initialization (attempt ${attempt}/${maxRetries})...`);
+    let client;
 
-    // 2. Create employees table with Foreign Key (FK) and Check Constraints (CK)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS employees (
-        id SERIAL PRIMARY KEY,
-        department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
-        first_name VARCHAR(100) NOT NULL,
-        last_name VARCHAR(100) NOT NULL,
-        email VARCHAR(255) NOT NULL UNIQUE,
-        salary NUMERIC(10,2) NOT NULL CHECK (salary >= 1000.00),
-        rating NUMERIC(2,1) NOT NULL DEFAULT 4.0 CHECK (rating >= 1.0 AND rating <= 5.0),
-        hire_date DATE NOT NULL DEFAULT CURRENT_DATE
-      );
-    `);
+    try {
+      client = await pool.connect();
+      isDbConnected = true;
+      lastDbError = null;
+      logDebug('DB-INIT', 'PostgreSQL connection established successfully! Running schema migrations...');
 
-    // 3. Create projects table with Foreign Key (FK) and Check Constraints (CK)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS projects (
-        id SERIAL PRIMARY KEY,
-        title VARCHAR(200) NOT NULL,
-        department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
-        priority VARCHAR(20) NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'critical')),
-        progress_percent INTEGER NOT NULL DEFAULT 0 CHECK (progress_percent >= 0 AND progress_percent <= 100),
-        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 4. Create project_assignments table with Compound Foreign Keys (FK) and Check Constraint (CK)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS project_assignments (
-        id SERIAL PRIMARY KEY,
-        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-        employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-        role VARCHAR(50) NOT NULL DEFAULT 'contributor' CHECK (role IN ('lead', 'contributor', 'reviewer', 'observer')),
-        allocated_hours_per_week NUMERIC(4,1) NOT NULL DEFAULT 20.0 CHECK (allocated_hours_per_week > 0 AND allocated_hours_per_week <= 80),
-        assigned_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(project_id, employee_id)
-      );
-    `);
-
-    // 5. Seed initial demo data if empty
-    const deptCountRes = await client.query('SELECT COUNT(*) FROM departments');
-    if (parseInt(deptCountRes.rows[0].count) === 0) {
-      console.log('[Database] Seeding initial demo departments, employees, and projects...');
-      
-      const deptRes = await client.query(`
-        INSERT INTO departments (name, budget, status) VALUES
-          ('Cloud Infrastructure', 250000.00, 'active'),
-          ('Product Engineering', 500000.00, 'active'),
-          ('Security & Reliability', 150000.00, 'active')
-        RETURNING id, name;
+      // 1. Create departments table with Check Constraint (CK)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS departments (
+          id SERIAL PRIMARY KEY,
+          name VARCHAR(100) NOT NULL UNIQUE,
+          budget NUMERIC(12,2) NOT NULL DEFAULT 10000.00 CHECK (budget >= 0),
+          status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'planning')),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
       `);
 
-      const cloudId = deptRes.rows[0].id;
-      const engId = deptRes.rows[1].id;
-      const secId = deptRes.rows[2].id;
-
-      const empRes = await client.query(`
-        INSERT INTO employees (department_id, first_name, last_name, email, salary, rating) VALUES
-          ($1, 'Alex', 'Rivera', 'alex.rivera@klouds.test', 125000.00, 4.8),
-          ($1, 'Sam', 'Chen', 'sam.chen@klouds.test', 110000.00, 4.5),
-          ($2, 'Elena', 'Rostova', 'elena.r@klouds.test', 135000.00, 4.9),
-          ($3, 'Marcus', 'Vance', 'marcus.v@klouds.test', 140000.00, 4.7)
-        RETURNING id, first_name, last_name;
-      `, [cloudId, engId, secId]);
-
-      const projRes = await client.query(`
-        INSERT INTO projects (title, department_id, priority, progress_percent) VALUES
-          ('Edge Mesh Proxy Router', $1, 'critical', 65),
-          ('Dynamic Blueprint Orchestrator', $2, 'high', 80),
-          ('Zero-Trust Key Encryptor', $3, 'critical', 45)
-        RETURNING id;
-      `, [cloudId, engId, secId]);
-
+      // 2. Create employees table with Foreign Key (FK) and Check Constraints (CK)
       await client.query(`
-        INSERT INTO project_assignments (project_id, employee_id, role, allocated_hours_per_week) VALUES
-          ($1, $2, 'lead', 35.0),
-          ($1, $3, 'contributor', 20.0),
-          ($4, $5, 'lead', 40.0),
-          ($6, $7, 'reviewer', 15.0)
-      `, [
-        projRes.rows[0].id, empRes.rows[0].id,
-        projRes.rows[0].id, empRes.rows[1].id,
-        projRes.rows[1].id, empRes.rows[2].id,
-        projRes.rows[2].id, empRes.rows[3].id
-      ]);
+        CREATE TABLE IF NOT EXISTS employees (
+          id SERIAL PRIMARY KEY,
+          department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+          first_name VARCHAR(100) NOT NULL,
+          last_name VARCHAR(100) NOT NULL,
+          email VARCHAR(255) NOT NULL UNIQUE,
+          salary NUMERIC(10,2) NOT NULL CHECK (salary >= 1000.00),
+          rating NUMERIC(2,1) NOT NULL DEFAULT 4.0 CHECK (rating >= 1.0 AND rating <= 5.0),
+          hire_date DATE NOT NULL DEFAULT CURRENT_DATE
+        );
+      `);
 
-      console.log('[Database] Seed data successfully populated!');
+      // 3. Create projects table with Foreign Key (FK) and Check Constraints (CK)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id SERIAL PRIMARY KEY,
+          title VARCHAR(200) NOT NULL,
+          department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+          priority VARCHAR(20) NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+          progress_percent INTEGER NOT NULL DEFAULT 0 CHECK (progress_percent >= 0 AND progress_percent <= 100),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+
+      // 4. Create project_assignments table with Compound Foreign Keys (FK) and Check Constraint (CK)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS project_assignments (
+          id SERIAL PRIMARY KEY,
+          project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+          role VARCHAR(50) NOT NULL DEFAULT 'contributor' CHECK (role IN ('lead', 'contributor', 'reviewer', 'observer')),
+          allocated_hours_per_week NUMERIC(4,1) NOT NULL DEFAULT 20.0 CHECK (allocated_hours_per_week > 0 AND allocated_hours_per_week <= 80),
+          assigned_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(project_id, employee_id)
+        );
+      `);
+
+      // 5. Seed initial demo data if empty
+      const deptCountRes = await client.query('SELECT COUNT(*) FROM departments');
+      if (parseInt(deptCountRes.rows[0].count) === 0) {
+        logDebug('DB-SEED', 'Seeding initial demo departments, employees, and projects...');
+        
+        const deptRes = await client.query(`
+          INSERT INTO departments (name, budget, status) VALUES
+            ('Cloud Infrastructure', 250000.00, 'active'),
+            ('Product Engineering', 500000.00, 'active'),
+            ('Security & Reliability', 150000.00, 'active')
+          RETURNING id, name;
+        `);
+
+        const cloudId = deptRes.rows[0].id;
+        const engId = deptRes.rows[1].id;
+        const secId = deptRes.rows[2].id;
+
+        const empRes = await client.query(`
+          INSERT INTO employees (department_id, first_name, last_name, email, salary, rating) VALUES
+            ($1, 'Alex', 'Rivera', 'alex.rivera@klouds.test', 125000.00, 4.8),
+            ($1, 'Sam', 'Chen', 'sam.chen@klouds.test', 110000.00, 4.5),
+            ($2, 'Elena', 'Rostova', 'elena.r@klouds.test', 135000.00, 4.9),
+            ($3, 'Marcus', 'Vance', 'marcus.v@klouds.test', 140000.00, 4.7)
+          RETURNING id, first_name, last_name;
+        `, [cloudId, engId, secId]);
+
+        const projRes = await client.query(`
+          INSERT INTO projects (title, department_id, priority, progress_percent) VALUES
+            ('Edge Mesh Proxy Router', $1, 'critical', 65),
+            ('Dynamic Blueprint Orchestrator', $2, 'high', 80),
+            ('Zero-Trust Key Encryptor', $3, 'critical', 45)
+          RETURNING id;
+        `, [cloudId, engId, secId]);
+
+        await client.query(`
+          INSERT INTO project_assignments (project_id, employee_id, role, allocated_hours_per_week) VALUES
+            ($1, $2, 'lead', 35.0),
+            ($1, $3, 'contributor', 20.0),
+            ($4, $5, 'lead', 40.0),
+            ($6, $7, 'reviewer', 15.0)
+        `, [
+          projRes.rows[0].id, empRes.rows[0].id,
+          projRes.rows[0].id, empRes.rows[1].id,
+          projRes.rows[1].id, empRes.rows[2].id,
+          projRes.rows[2].id, empRes.rows[3].id
+        ]);
+
+        logDebug('DB-SEED', 'Seed data successfully populated!');
+      }
+
+      logDebug('DB-INIT', 'Schema initialization complete with all tables, PKs, FKs, and CKs!');
+      return;
+    } catch (err) {
+      isDbConnected = false;
+      lastDbError = err.message;
+      logDebug('DB-INIT-RETRY', `Database initialization error (attempt ${attempt}): ${err.message}. Retrying in ${delayMs}ms...`);
+      await new Promise(r => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 1.5, 5000);
+    } finally {
+      if (client) client.release();
     }
-
-    console.log('[Database] Schema initialization complete with all tables, PKs, FKs, and CKs!');
-  } catch (err) {
-    isDbConnected = false;
-    lastDbError = err.message;
-    console.error(`[Database Error] Schema initialization failed: ${err.message}`);
-  } finally {
-    if (client) client.release();
   }
 }
 
@@ -199,7 +262,6 @@ app.get('/api/status', async (req, res) => {
 // 2. Full Schema Inspection (Columns, PKs, FKs, CKs)
 app.get('/api/schema', async (req, res) => {
   try {
-    // Columns & PKs
     const colsQuery = `
       SELECT 
         c.table_name,
@@ -218,7 +280,6 @@ app.get('/api/schema', async (req, res) => {
     `;
     const colsRes = await pool.query(colsQuery);
 
-    // Foreign Keys
     const fksQuery = `
       SELECT
         tc.table_name AS from_table,
@@ -235,7 +296,6 @@ app.get('/api/schema', async (req, res) => {
     `;
     const fksRes = await pool.query(fksQuery);
 
-    // Check Constraints
     const cksQuery = `
       SELECT
         tc.table_name,
@@ -249,7 +309,6 @@ app.get('/api/schema', async (req, res) => {
     `;
     const cksRes = await pool.query(cksQuery);
 
-    // Group schema by table
     const tablesMap = {};
     for (const row of colsRes.rows) {
       if (!tablesMap[row.table_name]) {
@@ -354,6 +413,7 @@ app.post('/api/tables', async (req, res) => {
   }
 
   const createSQL = `CREATE TABLE "${cleanTableName}" (\n  ${colDefs.join(',\n  ')}\n);`;
+  logDebug('DYNAMIC-TABLE', `Executing CREATE TABLE for "${cleanTableName}"`, { sql: createSQL });
 
   try {
     await pool.query(createSQL);
@@ -363,6 +423,7 @@ app.post('/api/tables', async (req, res) => {
       sql: createSQL
     });
   } catch (err) {
+    logDebug('DYNAMIC-TABLE-ERR', `Failed to create table "${cleanTableName}": ${err.message}`);
     res.status(400).json({ error: err.message, sql: createSQL });
   }
 });
@@ -384,11 +445,13 @@ app.post('/api/tables/:table/rows', async (req, res) => {
 
   try {
     const result = await pool.query(insertSQL, values);
+    logDebug('INSERT-ROW', `Inserted row into "${tableName}"`, { id: result.rows[0]?.id });
     res.status(201).json({
       success: true,
       insertedRow: result.rows[0]
     });
   } catch (err) {
+    logDebug('INSERT-ROW-ERR', `Failed to insert row into "${tableName}": ${err.message}`);
     res.status(400).json({ error: err.message });
   }
 });
@@ -404,6 +467,7 @@ app.post('/api/query', async (req, res) => {
   try {
     const result = await pool.query(query);
     const durationMs = Date.now() - start;
+    logDebug('SQL-QUERY', `Query executed in ${durationMs}ms`, { query: query.substring(0, 100), rowCount: result.rowCount });
     res.json({
       command: result.command,
       rowCount: result.rowCount,
@@ -412,11 +476,25 @@ app.post('/api/query', async (req, res) => {
       durationMs
     });
   } catch (err) {
+    logDebug('SQL-QUERY-ERR', `Query failed: ${err.message}`, { query });
     res.status(400).json({
       error: err.message,
       durationMs: Date.now() - start
     });
   }
+});
+
+// 7. Diagnostics & Debug Panel Endpoint
+app.get('/api/debug', (req, res) => {
+  res.json({
+    status: {
+      connected: isDbConnected,
+      lastError: lastDbError,
+      connectionAttempts
+    },
+    env: getSanitizedEnv(),
+    logs: debugLogs
+  });
 });
 
 // Serve frontend for all other routes
@@ -426,6 +504,6 @@ app.get('*', (req, res) => {
 
 // Start Server and Initialize DB
 app.listen(PORT, () => {
-  console.log(`[DbTestApp] Server listening on port ${PORT}`);
+  logDebug('SERVER-START', `DbTestApp server listening on port ${PORT}`);
   initSchema();
 });
