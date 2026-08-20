@@ -53,22 +53,35 @@ function inspectDatabaseUrl(rawUrl) {
     };
   }
 
+  let cleaned = rawUrl.trim();
+  // Handle accidental double URI injection (e.g. postgresql://...@postgresql://...)
+  const lastIndex = cleaned.lastIndexOf('postgresql://');
+  if (lastIndex > 0) {
+    cleaned = cleaned.substring(lastIndex);
+  }
+  const lastPgIndex = cleaned.lastIndexOf('postgres://');
+  if (lastPgIndex > 0) {
+    cleaned = cleaned.substring(lastPgIndex);
+  }
+
   try {
-    const parsed = new URL(rawUrl);
-    const sanitized = new URL(rawUrl);
+    const parsed = new URL(cleaned);
+    const sanitized = new URL(cleaned);
     if (sanitized.password) {
       sanitized.password = '******';
     }
 
     return {
       hasUrl: true,
+      cleanedUrl: cleaned,
       rawUrlSanitized: sanitized.toString(),
       protocol: parsed.protocol,
-      username: parsed.username,
+      username: parsed.username ? decodeURIComponent(parsed.username) : 'postgres',
+      rawPassword: parsed.password ? decodeURIComponent(parsed.password) : '',
       hostname: parsed.hostname,
       port: parsed.port || '5432',
       pathname: parsed.pathname,
-      database: parsed.pathname ? parsed.pathname.replace(/^\//, '') : null,
+      database: parsed.pathname ? decodeURIComponent(parsed.pathname.replace(/^\//, '')) : 'postgres',
       searchParams: Object.fromEntries(parsed.searchParams.entries()),
       sslmode: parsed.searchParams.get('sslmode') || 'disable'
     };
@@ -168,12 +181,16 @@ function getDbConfig() {
     urlInspection: parsedInfo
   });
 
-  if (rawUrl) {
+  if (rawUrl && parsedInfo.hasUrl && parsedInfo.hostname) {
     const sslMode = parsedInfo.sslmode || process.env.PGSSLMODE;
-    const useSsl = sslMode === 'require' || process.env.NODE_ENV === 'production' && process.env.DB_SSL === 'true';
+    const useSsl = sslMode === 'require' || (process.env.NODE_ENV === 'production' && process.env.DB_SSL === 'true');
 
     return {
-      connectionString: rawUrl,
+      host: parsedInfo.hostname,
+      port: parseInt(parsedInfo.port, 10) || 5432,
+      user: parsedInfo.username || 'postgres',
+      password: parsedInfo.rawPassword || 'postgres',
+      database: parsedInfo.database || 'postgres',
       ssl: useSsl ? { rejectUnauthorized: false } : false,
       connectionTimeoutMillis: 7000,
       idleTimeoutMillis: 30000,
@@ -188,7 +205,7 @@ function getDbConfig() {
   const password = process.env.PGPASSWORD || process.env.DB_PASS || process.env.DB_PASSWORD || 'postgres';
   const database = process.env.PGDATABASE || process.env.DB_NAME || process.env.POSTGRES_DB || 'postgres';
 
-  logDebug('DB-CONFIG-FALLBACK', 'No DATABASE_URL found; constructing fallback configuration from individual variables', {
+  logDebug('DB-CONFIG-FALLBACK', 'No valid DATABASE_URL found; constructing fallback configuration from individual variables', {
     host,
     port,
     user,
