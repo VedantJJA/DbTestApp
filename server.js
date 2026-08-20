@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const dns = require('dns');
+const net = require('net');
 const { Pool } = require('pg');
 require('dotenv').config();
 
@@ -21,7 +23,7 @@ function logDebug(category, message, extra = null) {
     extra
   };
   debugLogs.unshift(entry);
-  if (debugLogs.length > 200) debugLogs.pop();
+  if (debugLogs.length > 300) debugLogs.pop();
   console.log(`[${entry.timestamp}] [${category}] ${message}`, extra ? JSON.stringify(extra) : '');
 }
 
@@ -41,68 +43,212 @@ function getSanitizedEnv() {
   return envMap;
 }
 
-// --- PostgreSQL Database Pool Setup ---
-function getDbConfig() {
-  const hasUrl = !!process.env.DATABASE_URL;
-  logDebug('DB-CONFIG', 'Parsing database connection configuration', {
-    hasDatabaseUrl: hasUrl,
-    pghost: process.env.PGHOST || null,
-    pgport: process.env.PGPORT || null,
-    pguser: process.env.PGUSER || null,
-    pgdatabase: process.env.PGDATABASE || null,
-    db_host: process.env.DB_HOST || null,
-    db_port: process.env.DB_PORT || null,
-    db_user: process.env.DB_USER || null,
-    db_name: process.env.DB_NAME || null
-  });
-
-  if (hasUrl) {
+// --- Parse and Inspect DATABASE_URL ---
+function inspectDatabaseUrl(rawUrl) {
+  if (!rawUrl) {
     return {
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: false } : false
+      hasUrl: false,
+      sanitizedUrl: null,
+      error: 'DATABASE_URL environment variable is not defined'
     };
   }
 
+  try {
+    const parsed = new URL(rawUrl);
+    const sanitized = new URL(rawUrl);
+    if (sanitized.password) {
+      sanitized.password = '******';
+    }
+
+    return {
+      hasUrl: true,
+      rawUrlSanitized: sanitized.toString(),
+      protocol: parsed.protocol,
+      username: parsed.username,
+      hostname: parsed.hostname,
+      port: parsed.port || '5432',
+      pathname: parsed.pathname,
+      database: parsed.pathname ? parsed.pathname.replace(/^\//, '') : null,
+      searchParams: Object.fromEntries(parsed.searchParams.entries()),
+      sslmode: parsed.searchParams.get('sslmode') || 'disable'
+    };
+  } catch (err) {
+    return {
+      hasUrl: true,
+      rawUrlSanitized: '[INVALID_URL_FORMAT]',
+      error: `Failed to parse DATABASE_URL: ${err.message}`
+    };
+  }
+}
+
+// --- Asynchronous DNS & Network Reachability Probe ---
+async function probeNetworkHost(hostname, port) {
+  return new Promise((resolve) => {
+    const targetPort = parseInt(port, 10) || 5432;
+    
+    // 1. DNS Resolution Probe
+    dns.lookup(hostname, (dnsErr, address, family) => {
+      if (dnsErr) {
+        logDebug('DNS-LOOKUP-FAILED', `DNS resolution failed for host "${hostname}": ${dnsErr.message}`, {
+          code: dnsErr.code,
+          hint: hostname.startsWith('paas-db-') 
+            ? 'This is a private Docker network container hostname. It can only be resolved inside the platform network. Outside Docker, use localhost or your public domain.' 
+            : 'Check hostname spelling or network DNS configuration.'
+        });
+
+        return resolve({
+          dnsSuccess: false,
+          dnsError: dnsErr.message,
+          dnsCode: dnsErr.code,
+          tcpSuccess: false,
+          tcpError: 'DNS lookup failed, skipping TCP probe'
+        });
+      }
+
+      logDebug('DNS-LOOKUP-SUCCESS', `Resolved host "${hostname}" to IP ${address} (IPv${family})`);
+
+      // 2. Raw TCP Socket Probe
+      const start = Date.now();
+      const socket = new net.Socket();
+      socket.setTimeout(4000);
+
+      socket.connect(targetPort, address, () => {
+        const latencyMs = Date.now() - start;
+        socket.destroy();
+        logDebug('TCP-PROBE-SUCCESS', `TCP socket connection to ${address}:${targetPort} succeeded in ${latencyMs}ms`);
+        resolve({
+          dnsSuccess: true,
+          resolvedIp: address,
+          ipFamily: family,
+          tcpSuccess: true,
+          latencyMs
+        });
+      });
+
+      socket.on('error', (tcpErr) => {
+        socket.destroy();
+        logDebug('TCP-PROBE-FAILED', `TCP socket connection to ${address}:${targetPort} failed: ${tcpErr.message}`, {
+          code: tcpErr.code,
+          hint: 'Is the database container running and accepting TCP connections on this port?'
+        });
+        resolve({
+          dnsSuccess: true,
+          resolvedIp: address,
+          ipFamily: family,
+          tcpSuccess: false,
+          tcpError: tcpErr.message,
+          tcpCode: tcpErr.code
+        });
+      });
+
+      socket.on('timeout', () => {
+        socket.destroy();
+        logDebug('TCP-PROBE-TIMEOUT', `TCP socket connection to ${address}:${targetPort} timed out after 4000ms`, {
+          hint: 'Packets are being dropped. Check VPS firewall (ufw/iptables) and Cloud Security List ingress rules.'
+        });
+        resolve({
+          dnsSuccess: true,
+          resolvedIp: address,
+          ipFamily: family,
+          tcpSuccess: false,
+          tcpError: 'Connection timed out after 4000ms'
+        });
+      });
+    });
+  });
+}
+
+// --- PostgreSQL Database Pool Setup ---
+function getDbConfig() {
+  const rawUrl = process.env.DATABASE_URL;
+  const parsedInfo = inspectDatabaseUrl(rawUrl);
+
+  logDebug('DB-CONFIG', 'Evaluating database connection setup', {
+    usingSingleUrl: Boolean(rawUrl),
+    urlInspection: parsedInfo
+  });
+
+  if (rawUrl) {
+    const sslMode = parsedInfo.sslmode || process.env.PGSSLMODE;
+    const useSsl = sslMode === 'require' || process.env.NODE_ENV === 'production' && process.env.DB_SSL === 'true';
+
+    return {
+      connectionString: rawUrl,
+      ssl: useSsl ? { rejectUnauthorized: false } : false,
+      connectionTimeoutMillis: 7000,
+      idleTimeoutMillis: 30000,
+      max: 10
+    };
+  }
+
+  // Fallback for standalone legacy runs without DATABASE_URL
+  const host = process.env.PGHOST || process.env.DB_HOST || 'localhost';
+  const port = parseInt(process.env.PGPORT || process.env.DB_PORT || '5432', 10);
+  const user = process.env.PGUSER || process.env.DB_USER || 'postgres';
+  const password = process.env.PGPASSWORD || process.env.DB_PASS || process.env.DB_PASSWORD || 'postgres';
+  const database = process.env.PGDATABASE || process.env.DB_NAME || process.env.POSTGRES_DB || 'postgres';
+
+  logDebug('DB-CONFIG-FALLBACK', 'No DATABASE_URL found; constructing fallback configuration from individual variables', {
+    host,
+    port,
+    user,
+    database
+  });
+
   return {
-    host: process.env.PGHOST || process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.PGPORT || process.env.DB_PORT || '5432'),
-    user: process.env.PGUSER || process.env.DB_USER || 'postgres',
-    password: process.env.PGPASSWORD || process.env.DB_PASS || process.env.DB_PASSWORD || 'postgres',
-    database: process.env.PGDATABASE || process.env.DB_NAME || process.env.POSTGRES_DB || 'postgres',
+    host,
+    port,
+    user,
+    password,
+    database,
     ssl: process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: false } : false,
-    connectionTimeoutMillis: 5000
+    connectionTimeoutMillis: 7000
   };
 }
 
 const pool = new Pool(getDbConfig());
 
 pool.on('error', (err) => {
-  logDebug('POOL-ERROR', `Unexpected PostgreSQL pool error: ${err.message}`, { stack: err.stack });
+  logDebug('POOL-ERROR', `Unexpected PostgreSQL pool error: ${err.message}`, {
+    stack: err.stack,
+    code: err.code
+  });
 });
 
 pool.on('connect', () => {
-  logDebug('POOL-CLIENT', 'New client acquired and connected to PostgreSQL server');
+  logDebug('POOL-CLIENT', 'Acquired connection client from PostgreSQL pool successfully');
 });
 
 let isDbConnected = false;
 let lastDbError = null;
+let lastDbErrorCode = null;
 let connectionAttempts = 0;
+let networkProbeResult = null;
 
-// --- Initialize Database Schema with Robust Retry Loop ---
+// --- Initialize Database Schema with Diagnostic Probing and Retries ---
 async function initSchema() {
-  const maxRetries = 15;
+  const maxRetries = 20;
   let delayMs = 1000;
+
+  const rawUrl = process.env.DATABASE_URL;
+  const parsed = inspectDatabaseUrl(rawUrl);
+
+  if (parsed.hasUrl && parsed.hostname) {
+    logDebug('PROBE-START', `Running pre-flight network and DNS probe on target host: ${parsed.hostname}:${parsed.port}`);
+    networkProbeResult = await probeNetworkHost(parsed.hostname, parsed.port);
+  }
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     connectionAttempts++;
-    logDebug('DB-INIT', `Attempting database connection and schema initialization (attempt ${attempt}/${maxRetries})...`);
+    logDebug('DB-INIT', `Connecting to PostgreSQL (attempt ${attempt}/${maxRetries})...`);
     let client;
 
     try {
       client = await pool.connect();
       isDbConnected = true;
       lastDbError = null;
-      logDebug('DB-INIT', 'PostgreSQL connection established successfully! Running schema migrations...');
+      lastDbErrorCode = null;
+      logDebug('DB-INIT', 'PostgreSQL connection handshake established! Executing schema migrations...');
 
       // 1. Create departments table with Check Constraint (CK)
       await client.query(`
@@ -156,7 +302,7 @@ async function initSchema() {
 
       // 5. Seed initial demo data if empty
       const deptCountRes = await client.query('SELECT COUNT(*) FROM departments');
-      if (parseInt(deptCountRes.rows[0].count) === 0) {
+      if (parseInt(deptCountRes.rows[0].count, 10) === 0) {
         logDebug('DB-SEED', 'Seeding initial demo departments, employees, and projects...');
         
         const deptRes = await client.query(`
@@ -204,12 +350,19 @@ async function initSchema() {
         logDebug('DB-SEED', 'Seed data successfully populated!');
       }
 
-      logDebug('DB-INIT', 'Schema initialization complete with all tables, PKs, FKs, and CKs!');
+      logDebug('DB-INIT', 'Schema initialization complete with all tables, PKs, FKs, and CKs verified!');
       return;
     } catch (err) {
       isDbConnected = false;
       lastDbError = err.message;
-      logDebug('DB-INIT-RETRY', `Database initialization error (attempt ${attempt}): ${err.message}. Retrying in ${delayMs}ms...`);
+      lastDbErrorCode = err.code || null;
+
+      logDebug('DB-INIT-RETRY', `Database initialization error (attempt ${attempt}): ${err.message}`, {
+        code: err.code,
+        detail: err.detail,
+        hint: err.hint
+      });
+
       await new Promise(r => setTimeout(r, delayMs));
       delayMs = Math.min(delayMs * 1.5, 5000);
     } finally {
@@ -237,7 +390,7 @@ app.get('/api/status', async (req, res) => {
     const countRes = await pool.query(`
       SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
     `);
-    tableCount = parseInt(countRes.rows[0].count);
+    tableCount = parseInt(countRes.rows[0].count, 10);
 
     res.json({
       connected: true,
@@ -246,6 +399,7 @@ app.get('/api/status', async (req, res) => {
       user: qRes.rows[0].current_user,
       version: serverVersion,
       tableCount,
+      usingDatabaseUrl: Boolean(process.env.DATABASE_URL),
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -254,12 +408,58 @@ app.get('/api/status', async (req, res) => {
     res.status(500).json({
       connected: false,
       error: err.message,
+      code: err.code,
+      usingDatabaseUrl: Boolean(process.env.DATABASE_URL),
       timestamp: new Date().toISOString()
     });
   }
 });
 
-// 2. Full Schema Inspection (Columns, PKs, FKs, CKs)
+// 2. Comprehensive Single URL & Network Connection Diagnostics
+app.get('/api/connection-diagnostics', async (req, res) => {
+  const rawUrl = process.env.DATABASE_URL;
+  const parsed = inspectDatabaseUrl(rawUrl);
+
+  let liveProbe = networkProbeResult;
+  if (parsed.hasUrl && parsed.hostname) {
+    liveProbe = await probeNetworkHost(parsed.hostname, parsed.port);
+  }
+
+  let dbQueryTest = null;
+  if (isDbConnected) {
+    try {
+      const start = Date.now();
+      const q = await pool.query('SELECT NOW() as server_time, current_database(), current_user, inet_server_addr() as server_ip, inet_server_port() as server_port');
+      dbQueryTest = {
+        success: true,
+        latencyMs: Date.now() - start,
+        row: q.rows[0]
+      };
+    } catch (e) {
+      dbQueryTest = {
+        success: false,
+        error: e.message
+      };
+    }
+  }
+
+  res.json({
+    hasDatabaseUrl: Boolean(rawUrl),
+    urlInspection: parsed,
+    networkProbe: liveProbe,
+    dbConnection: {
+      connected: isDbConnected,
+      lastError: lastDbError,
+      lastErrorCode: lastDbErrorCode,
+      connectionAttempts,
+      dbQueryTest
+    },
+    env: getSanitizedEnv(),
+    recentLogs: debugLogs.slice(0, 50)
+  });
+});
+
+// 3. Full Schema Inspection (Columns, PKs, FKs, CKs)
 app.get('/api/schema', async (req, res) => {
   try {
     const colsQuery = `
@@ -349,54 +549,52 @@ app.get('/api/schema', async (req, res) => {
     }
 
     res.json({
-      tables: Object.values(tablesMap),
-      totalTables: Object.keys(tablesMap).length
+      success: true,
+      tables: Object.values(tablesMap)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 3. Get Table Rows
-app.get('/api/tables/:table/rows', async (req, res) => {
+// 4. Fetch Table Records
+app.get('/api/tables/:table/data', async (req, res) => {
   const tableName = req.params.table.replace(/[^a-zA-Z0-9_]/g, '');
-  const limit = parseInt(req.query.limit || '50');
-  const offset = parseInt(req.query.offset || '0');
+  const limit = parseInt(req.query.limit, 10) || 50;
 
   try {
-    const dataRes = await pool.query(`SELECT * FROM "${tableName}" LIMIT $1 OFFSET $2`, [limit, offset]);
-    const countRes = await pool.query(`SELECT COUNT(*) FROM "${tableName}"`);
+    const result = await pool.query(`SELECT * FROM "${tableName}" LIMIT $1`, [limit]);
     res.json({
       table: tableName,
-      rows: dataRes.rows,
-      totalRows: parseInt(countRes.rows[0].count),
-      limit,
-      offset
+      rowCount: result.rowCount,
+      rows: result.rows
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 4. Create New Table Dynamically
+// 5. Dynamic Table Creation
 app.post('/api/tables', async (req, res) => {
   const { tableName, columns } = req.body;
   if (!tableName || !Array.isArray(columns) || columns.length === 0) {
-    return res.status(400).json({ error: 'tableName and array of columns are required' });
+    return res.status(400).json({ error: 'tableName and columns array are required' });
   }
 
-  const cleanTableName = tableName.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const cleanTableName = tableName.replace(/[^a-zA-Z0-9_]/g, '');
   const colDefs = [];
 
   for (const col of columns) {
-    const colName = col.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    let def = `"${colName}" ${col.type}`;
-
+    const cleanColName = col.name.replace(/[^a-zA-Z0-9_]/g, '');
+    let def = `"${cleanColName}" ${col.type}`;
     if (col.isPrimary) {
       def += ' PRIMARY KEY';
     }
-    if (col.notNull && !col.isPrimary) {
+    if (col.notNull) {
       def += ' NOT NULL';
+    }
+    if (col.unique) {
+      def += ' UNIQUE';
     }
     if (col.defaultValue) {
       def += ` DEFAULT ${col.defaultValue}`;
@@ -428,7 +626,7 @@ app.post('/api/tables', async (req, res) => {
   }
 });
 
-// 5. Insert Row into Table
+// 6. Insert Row into Table
 app.post('/api/tables/:table/rows', async (req, res) => {
   const tableName = req.params.table.replace(/[^a-zA-Z0-9_]/g, '');
   const rowData = req.body;
@@ -456,7 +654,7 @@ app.post('/api/tables/:table/rows', async (req, res) => {
   }
 });
 
-// 6. Execute Arbitrary SQL Query
+// 7. Execute Arbitrary SQL Query
 app.post('/api/query', async (req, res) => {
   const { query } = req.body;
   if (!query) {
@@ -484,13 +682,15 @@ app.post('/api/query', async (req, res) => {
   }
 });
 
-// 7. Diagnostics & Debug Panel Endpoint
+// 8. Diagnostics & Debug Panel Endpoint
 app.get('/api/debug', (req, res) => {
   res.json({
     status: {
       connected: isDbConnected,
       lastError: lastDbError,
-      connectionAttempts
+      lastErrorCode: lastDbErrorCode,
+      connectionAttempts,
+      usingDatabaseUrl: Boolean(process.env.DATABASE_URL)
     },
     env: getSanitizedEnv(),
     logs: debugLogs

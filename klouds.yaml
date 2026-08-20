@@ -1,0 +1,33 @@
+version: "1.0"
+project: "dbtest-system"
+
+services:
+  dbtest-app:
+    type: web
+    source:
+      directory: "."
+    build:
+      engine: "node"
+      command: "npm install"
+    deploy:
+      port: 8080
+      command: "npm start"
+    env:
+      - key: PORT
+        value: "8080"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: "dbtest-postgres"
+          property: "connectionString"
+
+databases:
+  dbtest-postgres:
+    type: database
+    image: "postgres:16-alpine"
+    deploy:
+      port: 5432
+    env:
+      - key: POSTGRES_DB
+        value: "testdb"
+      - key: POSTGRES_USER
+        value: "postgres"

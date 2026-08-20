@@ -7,26 +7,10 @@ services:
     envVars:
       - key: PORT
         value: "8080"
-      - key: DB_HOST
+      - key: DATABASE_URL
         fromDatabase:
           name: dbtest-postgres
-          property: host
-      - key: DB_PORT
-        fromDatabase:
-          name: dbtest-postgres
-          property: port
-      - key: DB_USER
-        fromDatabase:
-          name: dbtest-postgres
-          property: user
-      - key: DB_PASSWORD
-        fromDatabase:
-          name: dbtest-postgres
-          property: password
-      - key: DB_NAME
-        fromDatabase:
-          name: dbtest-postgres
-          property: database
+          property: connectionString
 
 databases:
   - name: dbtest-postgres

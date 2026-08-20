@@ -497,17 +497,25 @@
         <button class="btn btn-secondary" onclick="loadDebugInfo()">Refresh Diagnostics</button>
       </div>
 
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-bottom: 1.5rem;">
-        <!-- Environment Variables -->
+      <!-- Single DATABASE_URL System & Diagnostic Cards Grid -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem;">
+        <!-- Single URL Breakdown -->
         <div class="table-card">
           <div class="table-header">
-            <span class="table-title">⚙️ Active Environment Variables</span>
+            <span class="table-title">🔗 Single DATABASE_URL System</span>
           </div>
-          <div style="padding: 1rem; overflow-x: auto;">
-            <table id="debugEnvTable">
-              <thead><tr><th>Variable</th><th>Value</th></tr></thead>
-              <tbody id="debugEnvTbody"></tbody>
-            </table>
+          <div style="padding: 1.25rem; font-size: 0.85rem; display: flex; flex-direction: column; gap: 0.6rem;" id="debugUrlSummary">
+            <div>Loading URL diagnostics...</div>
+          </div>
+        </div>
+
+        <!-- Network & DNS Probe -->
+        <div class="table-card">
+          <div class="table-header">
+            <span class="table-title">📡 Network & DNS Reachability</span>
+          </div>
+          <div style="padding: 1.25rem; font-size: 0.85rem; display: flex; flex-direction: column; gap: 0.6rem;" id="debugNetworkSummary">
+            <div>Running network probe...</div>
           </div>
         </div>
 
@@ -516,17 +524,30 @@
           <div class="table-header">
             <span class="table-title">🔌 Connection Diagnostics</span>
           </div>
-          <div style="padding: 1.25rem; font-size: 0.875rem; display: flex; flex-direction: column; gap: 0.75rem;" id="debugConnSummary">
+          <div style="padding: 1.25rem; font-size: 0.85rem; display: flex; flex-direction: column; gap: 0.6rem;" id="debugConnSummary">
             <div>Loading diagnostics...</div>
           </div>
+        </div>
+      </div>
+
+      <!-- Environment Variables -->
+      <div class="table-card" style="margin-bottom: 1.5rem;">
+        <div class="table-header">
+          <span class="table-title">⚙️ Active Environment Variables</span>
+        </div>
+        <div style="padding: 1rem; overflow-x: auto;">
+          <table id="debugEnvTable">
+            <thead><tr><th>Variable</th><th>Value</th></tr></thead>
+            <tbody id="debugEnvTbody"></tbody>
+          </table>
         </div>
       </div>
 
       <!-- Live Server Logs -->
       <div class="table-card">
         <div class="table-header">
-          <span class="table-title">📜 Server & Database Logs</span>
-          <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onclick="loadDebugInfo()">Clear / Refresh</button>
+          <span class="table-title">📜 Server & Database Diagnostics Stream</span>
+          <button class="btn btn-secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onclick="loadDebugInfo()">Refresh Diagnostics</button>
         </div>
         <div class="log-terminal" id="debugLogsTerminal">
           <div>Fetching logs...</div>
@@ -731,30 +752,64 @@
 
     async function loadDebugInfo() {
       try {
-        const res = await fetch('/api/debug');
+        const res = await fetch('/api/connection-diagnostics');
         const data = await res.json();
 
-        // 1. Env table
+        // 1. Single DATABASE_URL summary
+        const urlBox = document.getElementById('debugUrlSummary');
+        if (data.hasDatabaseUrl && data.urlInspection.hasUrl) {
+          const u = data.urlInspection;
+          urlBox.innerHTML = `
+            <div><strong>Mode:</strong> <span class="tag tag-pk" style="background:#0284c7;">Single URL (Render-Style)</span></div>
+            <div><strong>Sanitized URL:</strong> <code style="color:#38bdf8; word-break:break-all; font-size:0.75rem;">${u.rawUrlSanitized}</code></div>
+            <div><strong>Target Host:</strong> <code style="color:#a78bfa;">${u.hostname}:${u.port}</code></div>
+            <div><strong>Target Database:</strong> <code style="color:#34d399;">${u.database || 'postgres'}</code></div>
+            <div><strong>Database User:</strong> <code style="color:#fbbf24;">${u.username || 'postgres'}</code></div>
+            <div><strong>SSL Mode:</strong> <span>${u.sslmode}</span></div>
+          `;
+        } else {
+          urlBox.innerHTML = `
+            <div><strong>Mode:</strong> <span class="tag tag-ck" style="background:#b45309;">Legacy Fallback Variables</span></div>
+            <div style="color:var(--text-muted); font-size:0.8rem;">DATABASE_URL is not defined in environment. Using fallback PGHOST / DB_HOST variables.</div>
+          `;
+        }
+
+        // 2. Network & DNS Probe
+        const netBox = document.getElementById('debugNetworkSummary');
+        if (data.networkProbe) {
+          const p = data.networkProbe;
+          netBox.innerHTML = `
+            <div><strong>DNS Resolution:</strong> ${p.dnsSuccess ? `<span style="color:var(--success)">✓ Resolved (${p.resolvedIp})</span>` : `<span style="color:var(--danger)">✗ Failed (${p.dnsError || 'Unresolved'})</span>`}</div>
+            <div><strong>TCP Port Reachability:</strong> ${p.tcpSuccess ? `<span style="color:var(--success)">✓ Open (${p.latencyMs}ms latency)</span>` : `<span style="color:var(--danger)">✗ Closed / Timed out (${p.tcpError || 'Blocked'})</span>`}</div>
+            ${p.dnsCode ? `<div style="font-size:0.75rem; color:#94a3b8;">DNS Code: ${p.dnsCode}</div>` : ''}
+            ${p.tcpCode ? `<div style="font-size:0.75rem; color:#f87171;">TCP Code: ${p.tcpCode}</div>` : ''}
+          `;
+        } else {
+          netBox.innerHTML = `<div>No network probe available for local configurations.</div>`;
+        }
+
+        // 3. Connection Summary
+        const summary = document.getElementById('debugConnSummary');
+        const conn = data.dbConnection;
+        summary.innerHTML = `
+          <div><strong>Pool Status:</strong> ${conn.connected ? '<span style="color:var(--success)">✓ Connected & Ready</span>' : '<span style="color:var(--danger)">✗ Disconnected</span>'}</div>
+          <div><strong>Connection Attempts:</strong> ${conn.connectionAttempts}</div>
+          <div><strong>Last Error:</strong> <span style="color:${conn.lastError ? 'var(--danger)' : 'var(--text-muted)'}">${conn.lastError || 'None'}</span></div>
+          ${conn.dbQueryTest && conn.dbQueryTest.success ? `<div><strong>Test Query Latency:</strong> <span style="color:var(--success)">${conn.dbQueryTest.latencyMs}ms</span></div>` : ''}
+        `;
+
+        // 4. Env table
         const envTbody = document.getElementById('debugEnvTbody');
         envTbody.innerHTML = Object.entries(data.env).map(([k, v]) => `
           <tr>
             <td style="color: #60a5fa; font-weight: 600;">${k}</td>
-            <td style="color: #cbd5e1;">${v}</td>
+            <td style="color: #cbd5e1; word-break: break-all;">${v}</td>
           </tr>
         `).join('');
 
-        // 2. Summary
-        const summary = document.getElementById('debugConnSummary');
-        summary.innerHTML = `
-          <div><strong>Database Connected:</strong> ${data.status.connected ? '<span style="color:var(--success)">✓ YES</span>' : '<span style="color:var(--danger)">✗ NO</span>'}</div>
-          <div><strong>Connection Attempts:</strong> ${data.status.connectionAttempts}</div>
-          <div><strong>Last Error:</strong> <span style="color:${data.status.lastError ? 'var(--danger)' : 'var(--text-muted)'}">${data.status.lastError || 'None'}</span></div>
-          <div><strong>Host / URL Configured:</strong> ${data.env.DATABASE_URL ? 'DATABASE_URL (auto-wired)' : `${data.env.PGHOST || data.env.DB_HOST || 'localhost'}:${data.env.PGPORT || data.env.DB_PORT || '5432'}`}</div>
-        `;
-
-        // 3. Logs
+        // 5. Logs
         const logsTerminal = document.getElementById('debugLogsTerminal');
-        logsTerminal.innerHTML = data.logs.map(log => `
+        logsTerminal.innerHTML = data.recentLogs.map(log => `
           <div class="log-line">
             <span class="log-time">${log.timestamp.split('T')[1].split('.')[0]}</span>
             <span class="log-badge">${log.category}</span>
